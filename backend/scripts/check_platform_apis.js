@@ -1,185 +1,79 @@
 /**
  * check_platform_apis.js
- * Verifies that all platform API keys are configured and can fetch content.
- * Run: node scripts/check_platform_apis.js
+ * Smoke-tests the BluGate gateway for all four platforms (BLUGATE_INTEGRATION_GUIDE §8.1).
+ * By default every check goes through BluGate (ONE billed BluGate hit each).
+ * --direct checks the fallback keys instead, straight to RapidAPI/Google.
+ * Run: node scripts/check_platform_apis.js            (through BluGate)
+ *      node scripts/check_platform_apis.js --direct   (the direct RapidAPI/Google fallback keys;
+ *                                                       needs BLUGATE_FALLBACK_ENABLED=true; billed by the provider)
  */
 require('dotenv').config();
-const axios = require('axios');
-const { google } = require('googleapis');
+const blugateClient = require('../src/services/blugateClient');
+
+const DIRECT = process.argv.includes('--direct');
+// Same four calls either way; --direct sends them straight to the providers.
+const api = DIRECT
+  ? { get: (p, path, params, o = {}) => blugateClient.callDirect(p, { method: 'get', path, params, ...o }), post: (p, path, data, o = {}) => blugateClient.callDirect(p, { method: 'post', path, data, ...o }) }
+  : blugateClient;
 
 const PASS = '✅ PASS';
 const FAIL = '❌ FAIL';
-const WARN = '⚠️  WARN';
 
 const results = [];
-
 const log = (platform, status, detail) => {
-  const line = `  ${status}  [${platform.padEnd(12)}] ${detail}`;
+  const line = `  ${status}  [${platform.padEnd(10)}] ${detail}`;
   results.push(line);
   console.log(line);
 };
 
-// ── 1. X / Twitter (RapidAPI) ────────────────────────────────────────────────
-async function checkX() {
-  const key = (process.env.RAPIDAPI_TWITTER_KEY || process.env.RAPIDAPI_X_KEY || process.env.RAPIDAPI_KEY || '').trim();
-  const host = (process.env.RAPIDAPI_TWITTER_HOST || process.env.RAPIDAPI_X_HOST || process.env.RAPIDAPI_HOST || 'twitter241.p.rapidapi.com').trim();
+const errorText = (err) => {
+  const status = err.response?.status;
+  const body = err.response?.data;
+  const msg = (body && (body.message || body.error?.message || body.error)) || err.message;
+  return `HTTP ${status || 'N/A'}: ${String(msg).substring(0, 120)}`;
+};
 
-  if (!key) {
-    log('X/Twitter', FAIL, 'RAPIDAPI_KEY / RAPIDAPI_TWITTER_KEY not set in .env');
-    return;
-  }
+const checks = [
+  ['YouTube', () => api.get('youtube', 'search', { part: 'snippet', q: 'news', type: 'channel', maxResults: 1 }),
+    (d) => `search returned ${Array.isArray(d?.items) ? d.items.length : 0} item(s)`],
+  ['X/Twitter', () => api.get('twitter', 'user', { username: 'nasa' }),
+    (d) => (JSON.stringify(d || {}).includes('rest_id') ? 'user lookup returned a profile' : 'responded (no rest_id in body)')],
+  ['Instagram', () => api.post('instagram', 'api/instagram/userInfo', { username: 'instagram' }, { headers: { 'Content-Type': 'application/json' } }),
+    (d) => (d && typeof d === 'object' ? 'userInfo returned a profile' : 'responded')],
+  ['Facebook', () => api.get('facebook', 'search/pages', { query: 'nasa' }, { timeout: 20000 }),
+    (d) => `page search returned ${Array.isArray(d?.results) ? d.results.length : 0} result(s)`],
+];
 
-  try {
-    const resp = await axios.get(`https://${host}/search`, {
-      params: { query: 'Pramod Sawant', type: 'Latest', count: 5 },
-      headers: { 'x-rapidapi-key': key, 'x-rapidapi-host': host },
-      timeout: 15000
-    });
-    const instructions = resp.data?.result?.timeline?.instructions ||
-      resp.data?.data?.search_by_raw_query?.search_timeline?.timeline?.instructions || [];
-    const entries = (instructions.find(i => i.type === 'TimelineAddEntries')?.entries) || [];
-    log('X/Twitter', PASS, `Search OK — ${entries.length} entries returned (host: ${host})`);
-  } catch (err) {
-    const status = err.response?.status;
-    const msg = err.response?.data?.message || err.message;
-    log('X/Twitter', FAIL, `HTTP ${status || 'N/A'}: ${String(msg).substring(0, 120)}`);
-  }
-}
-
-// ── 2. YouTube ───────────────────────────────────────────────────────────────
-async function checkYouTube() {
-  const key = (process.env.YOUTUBE_API_KEY || '').trim();
-  if (!key) {
-    log('YouTube', FAIL, 'YOUTUBE_API_KEY not set in .env');
-    return;
-  }
-
-  try {
-    const yt = google.youtube({ version: 'v3', auth: key });
-    const resp = await yt.search.list({
-      part: ['snippet'],
-      q: 'Pramod Sawant BJP Goa',
-      type: 'video',
-      maxResults: 5
-    });
-    const count = resp.data.items?.length || 0;
-    log('YouTube', PASS, `Search OK — ${count} videos returned`);
-  } catch (err) {
-    const code = err.code || err.response?.status;
-    const msg = err.message || '';
-    if (String(msg).includes('quota')) {
-      log('YouTube', WARN, `Quota exceeded (${code}): ${msg.substring(0, 100)}`);
-    } else {
-      log('YouTube', FAIL, `Error ${code}: ${msg.substring(0, 120)}`);
-    }
-  }
-}
-
-// ── 3. Facebook (RapidAPI) ───────────────────────────────────────────────────
-async function checkFacebook() {
-  const key = (process.env.RAPIDAPI_FACEBOOK_KEY || process.env.RAPIDAPI_FACEBOOK_KEYS || process.env.RAPIDAPI_KEY || '').split(',')[0].trim();
-  const host = (process.env.RAPIDAPI_FACEBOOK_HOST || 'facebook-scraper3.p.rapidapi.com').trim();
-
-  if (!key) {
-    log('Facebook', FAIL, 'RAPIDAPI_FACEBOOK_KEY / RAPIDAPI_KEY not set in .env');
-    return;
-  }
-
-  try {
-    const resp = await axios.get(`https://${host}/search/posts`, {
-      params: { query: 'Pramod Sawant', limit: 5 },
-      headers: { 'x-rapidapi-key': key, 'x-rapidapi-host': host },
-      timeout: 20000
-    });
-    const posts = resp.data?.results || resp.data?.posts || resp.data || [];
-    const count = Array.isArray(posts) ? posts.length : 0;
-    log('Facebook', PASS, `Search OK — ${count} posts returned (host: ${host})`);
-  } catch (err) {
-    const status = err.response?.status;
-    const msg = err.response?.data?.message || err.response?.data?.error || err.message;
-    log('Facebook', FAIL, `HTTP ${status || 'N/A'}: ${String(msg).substring(0, 120)}`);
-  }
-}
-
-// ── 4. Instagram (RapidAPI) ──────────────────────────────────────────────────
-async function checkInstagram() {
-  const key = (process.env.RAPIDAPI_INSTAGRAM_KEY || process.env.RAPIDAPI_INSTAGRAM_KEYS || process.env.RAPIDAPI_KEY || '').split(',')[0].trim();
-  const host = (process.env.RAPIDAPI_INSTAGRAM_HOST || 'instagram120.p.rapidapi.com').trim();
-
-  if (!key) {
-    log('Instagram', FAIL, 'RAPIDAPI_INSTAGRAM_KEY / RAPIDAPI_KEY not set in .env');
-    return;
-  }
-
-  try {
-    const resp = await axios.get(`https://${host}/v1/hashtag`, {
-      params: { hashtag: 'PramodSawant' },
-      headers: { 'x-rapidapi-key': key, 'x-rapidapi-host': host },
-      timeout: 15000
-    });
-    const count = resp.data?.data?.count || resp.data?.count || '?';
-    log('Instagram', PASS, `Hashtag lookup OK — count: ${count} (host: ${host})`);
-  } catch (err) {
-    const status = err.response?.status;
-    const msg = err.response?.data?.message || err.response?.data?.error || err.message;
-    // Instagram may not support hashtag search on all plans, try a user lookup instead
-    if (status === 404 || String(msg).includes('endpoint')) {
-      log('Instagram', WARN, `Hashtag endpoint not available on plan (${status}). Key is set but plan may not support this.`);
-    } else {
-      log('Instagram', FAIL, `HTTP ${status || 'N/A'}: ${String(msg).substring(0, 120)}`);
-    }
-  }
-}
-
-// ── 5. Config summary ────────────────────────────────────────────────────────
-function printConfigSummary() {
-  console.log('\n────────── ENV CONFIGURATION ──────────');
-  const keys = {
-    RAPIDAPI_KEY:            process.env.RAPIDAPI_KEY,
-    RAPIDAPI_HOST:           process.env.RAPIDAPI_HOST,
-    RAPIDAPI_TWITTER_KEY:    process.env.RAPIDAPI_TWITTER_KEY,
-    RAPIDAPI_X_KEY:          process.env.RAPIDAPI_X_KEY,
-    YOUTUBE_API_KEY:         process.env.YOUTUBE_API_KEY,
-    RAPIDAPI_FACEBOOK_KEY:   process.env.RAPIDAPI_FACEBOOK_KEY,
-    RAPIDAPI_FACEBOOK_HOST:  process.env.RAPIDAPI_FACEBOOK_HOST,
-    RAPIDAPI_INSTAGRAM_KEY:  process.env.RAPIDAPI_INSTAGRAM_KEY,
-    RAPIDAPI_INSTAGRAM_HOST: process.env.RAPIDAPI_INSTAGRAM_HOST,
-    GROQ_API_KEY:            process.env.GROQ_API_KEY,
-  };
-
-  for (const [k, v] of Object.entries(keys)) {
-    const display = v ? `${v.substring(0, 6)}...${v.substring(v.length - 4)} (len:${v.length})` : '❌ NOT SET';
-    console.log(`  ${k.padEnd(30)} = ${display}`);
-  }
-  console.log('───────────────────────────────────────\n');
-}
-
-// ── Main ─────────────────────────────────────────────────────────────────────
 async function main() {
-  console.log('\n🔍  Goa Political Watch — Platform API Diagnostic\n');
-  printConfigSummary();
+  console.log(`\n🔍  Platform API check (${DIRECT ? 'DIRECT providers: fallback keys' : 'BluGate gateway'})\n`);
+  console.log(`  Gateway             ${blugateClient.GATEWAY_BASE}`);
+  console.log(`  BLUGATE_API_KEY     ${process.env.BLUGATE_API_KEY ? 'set' : '❌ NOT SET'}`);
+  console.log(`  BLUGATE_CLIENT_CODE ${process.env.BLUGATE_CLIENT_CODE ? 'set' : '❌ NOT SET'}\n`);
 
-  console.log('──────────── PLATFORM TESTS ────────────');
-  await checkX();
-  await checkYouTube();
-  await checkFacebook();
-  await checkInstagram();
-
-  console.log('\n──────────── SUMMARY ────────────');
-  const passed = results.filter(r => r.includes('PASS')).length;
-  const failed = results.filter(r => r.includes('FAIL')).length;
-  const warned = results.filter(r => r.includes('WARN')).length;
-  console.log(`  Passed: ${passed}  |  Failed: ${failed}  |  Warnings: ${warned}`);
-
-  if (failed > 0) {
-    console.log(`\n⚠️  ACTION NEEDED: ${failed} platform(s) are not configured.`);
-    console.log('   Add missing API keys to backend/.env or set them in the Settings page → API Keys.\n');
-  } else {
-    console.log('\n🎉  All platforms are configured and responding!\n');
+  if (DIRECT) {
+    console.log(`  BLUGATE_FALLBACK_ENABLED ${blugateClient.fallbackEnabled() ? 'true' : 'false (set it to true to test the fallback keys)'}`);
+    for (const p of ['youtube', 'twitter', 'instagram', 'facebook']) console.log(`  ${p.padEnd(10)} direct key ${blugateClient.directReady(p) ? 'ready' : '❌ not ready'}`);
+    console.log('');
+  } else if (!blugateClient.hasCredentials()) {
+    console.log('  BluGate credentials not configured. Add BLUGATE_API_KEY and BLUGATE_CLIENT_CODE to backend/.env.\n');
+    process.exit(1);
   }
+
+  for (const [platform, call, describe] of checks) {
+    try {
+      const res = await call();
+      log(platform, PASS, describe(res.data));
+    } catch (err) {
+      log(platform, FAIL, errorText(err));
+    }
+  }
+
+  const failed = results.filter((r) => r.includes('FAIL')).length;
+  console.log(`\n  Passed: ${results.length - failed}  |  Failed: ${failed}\n`);
+  process.exit(failed ? 1 : 0);
 }
 
-main().catch(err => {
+main().catch((err) => {
   console.error('Fatal:', err.message);
   process.exit(1);
 });
