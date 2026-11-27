@@ -1,7 +1,5 @@
-const axios = require('axios');
 const blugateClient = require('./blugateClient');
 
-const INSTAGRAM_BASE = `${blugateClient.GATEWAY_BASE}/instagram`;
 
 // ─── Cooldown Tracking (single BluGate client key — no rotation) ──────────
 let cooldownUntil = 0;
@@ -57,13 +55,12 @@ const rapidPost = async (path, data, _retryCount = 0) => {
     }
 
     try {
-        const response = await axios.post(`${INSTAGRAM_BASE}${path}`, data, {
-            headers: {
-                ...blugateClient.getHeaders(),
-                'Content-Type': 'application/json'
-            },
+        const response = await blugateClient.call('instagram', {
+            method: 'post',
+            path,
+            data,
+            headers: { 'Content-Type': 'application/json' },
             timeout: 30000, // 30s timeout
-            ...blugateClient.responseOptions(),
         });
 
         markSuccess();
