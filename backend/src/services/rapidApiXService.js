@@ -1,5 +1,6 @@
 const axios = require('axios');
 const { responseLooksDoubleEncoded } = require('../utils/textEncoding');
+const { adaptXPayload } = require('../utils/xLegacyAdapter');
 const blugateClient = require('./blugateClient');
 
 const TWITTER_BASE = `${blugateClient.GATEWAY_BASE}/twitter`;
@@ -104,6 +105,7 @@ const rapidRequestX = async (config, retryCount = 0) => {
             headers: config.headers,
             timeout: 30000, // 30s timeout
         });
+        adaptXPayload(response.data); // new X layout → legacy layout the parsers read
 
         // The provider intermittently serves a response whose UTF-8 was decoded as
         // Windows-1252, mangling every non-ASCII string in it (Telugu posts arrive as

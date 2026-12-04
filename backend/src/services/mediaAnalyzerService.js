@@ -1,6 +1,7 @@
 const axios = require('axios');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
+const { adaptXPayload } = require('../utils/xLegacyAdapter');
 const blugateClient = require('./blugateClient');
 const rapidApiXService = require('./rapidApiXService');
 
@@ -264,6 +265,7 @@ async function downloadTweetMedia(tweetId, originalUrl) {
           params,
           timeout: 30000,
         }), { label: 'BluGate X tweet' });
+        adaptXPayload(response.data); // new X layout → legacy layout the parsers read
 
         let result = response.data?.result || response.data?.data || response.data;
         for (let i = 0; i < 6; i++) {
