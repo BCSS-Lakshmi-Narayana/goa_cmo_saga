@@ -158,6 +158,63 @@ const rapidGet = async (path, params = {}) => {
 
 const userIdCache = new Map();
 
+/**
+ * Pull the user object out of a /user (username lookup) response, whatever
+ * shape the provider returns. Returns null when there is no usable user.
+ *
+ * Shapes seen:
+ *   result.data.user.result            (older)
+ *   result.data.userResult.result
+ *   data.user.result
+ *   result.data.user_result            (Dec 2026: rest_id sits BESIDE .result,
+ *                                       and screen_name/name moved to .core)
+ *   result / top level carrying rest_id directly
+ *
+ * The returned object always has `rest_id`, plus `screen_name`/`name` copied
+ * up from `core` or `legacy` so callers need not know which shape it was.
+ */
+const extractXUser = (data) => {
+    const holder =
+        data?.result?.data?.user_result ||
+        data?.result?.data?.user ||
+        data?.result?.data?.userResult ||
+        data?.data?.user_result ||
+        data?.data?.user ||
+        data?.user_result ||
+        data?.user ||
+        null;
+
+    let user = holder?.result || null;
+    if (!user) {
+        if (data?.result?.rest_id) user = data.result;
+        else if (data?.rest_id) user = data;
+    }
+    if (!user || user.__typename === 'UserUnavailable' || user.__typename === 'UserTombstone') return null;
+
+    const restId = user.rest_id || holder?.rest_id;
+    if (!restId) return null;
+
+    return {
+        ...user,
+        rest_id: String(restId),
+        screen_name: user.core?.screen_name || user.legacy?.screen_name || user.screen_name,
+        name: user.core?.name || user.legacy?.name || user.name,
+    };
+};
+
+// Some responses nest the timeline one level deeper than the known paths, or
+// under a new key. Fall back to the first `instructions` array found within a
+// few levels so a provider reshuffle doesn't silently return zero tweets.
+const findInstructionsDeep = (node, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 7) return null;
+    if (Array.isArray(node.instructions)) return node.instructions;
+    for (const key of Object.keys(node)) {
+        const found = findInstructionsDeep(node[key], depth + 1);
+        if (found) return found;
+    }
+    return null;
+};
+
 const getTimelineInstructions = (data) => {
     return data?.result?.timeline?.instructions ||
         data?.timeline?.instructions ||
@@ -165,6 +222,7 @@ const getTimelineInstructions = (data) => {
         data?.data?.search_by_raw_query?.search_timeline?.timeline?.instructions ||
         data?.data?.threaded_conversation_with_injections_v2?.instructions ||
         data?.data?.favoriters_timeline?.timeline?.instructions ||
+        findInstructionsDeep(data) ||
         [];
 };
 
@@ -290,14 +348,7 @@ const fetchUserProfile = async (handle) => {
             throw new Error(`RapidAPI Error: ${JSON.stringify(userResponse.data.errors || userResponse.data.error)}`);
         }
 
-        let result = null;
-        if (userResponse.data?.result?.data?.user?.result) {
-            result = userResponse.data.result.data.user.result;
-        } else if (userResponse.data?.data?.user?.result) {
-            result = userResponse.data.data.user.result;
-        } else if (userResponse.data?.result) {
-            result = userResponse.data.result;
-        }
+        const result = extractXUser(userResponse.data);
 
         if (!result) return null;
 
@@ -346,21 +397,8 @@ const fetchUserTweets = async (handle, limit = 20) => {
                 return null;
             }
 
-            let result = null;
-
-            if (userResponse.data?.result?.data?.user?.result) {
-                result = userResponse.data.result.data.user.result;
-            } else if (userResponse.data?.result?.data?.userResult?.result) {
-                result = userResponse.data.result.data.userResult.result;
-            } else if (userResponse.data?.data?.user?.result) {
-                result = userResponse.data.data.user.result;
-            } else if (userResponse.data?.result?.rest_id) {
-                result = userResponse.data.result;
-            } else if (userResponse.data?.user?.result) {
-                result = userResponse.data.user.result;
-            } else if (userResponse.data?.rest_id) {
-                result = userResponse.data;
-            } else {
+            const result = extractXUser(userResponse.data);
+            if (!result) {
                 console.warn(`[RapidAPI] User structure mismatch for ${cleanHandle}. Response:`, JSON.stringify(userResponse.data).substring(0, 500));
             }
 
@@ -385,8 +423,11 @@ const fetchUserTweets = async (handle, limit = 20) => {
             params: { user: userId, count: limit }
         });
 
-        const timelineEntries = tweetsResponse.data.result.timeline.instructions
+        const timelineEntries = getTimelineInstructions(tweetsResponse.data)
             .find(i => i.type === 'TimelineAddEntries')?.entries || [];
+        if (!timelineEntries.length) {
+            console.warn(`[RapidAPI] No timeline entries for ${cleanHandle}. Top-level keys: ${Object.keys(tweetsResponse.data || {}).join(',')}`);
+        }
 
         // Initialize with cached metadata
         const cachedMeta = userIdCache.get(cleanHandle + '_meta');
@@ -563,9 +604,7 @@ const searchUsers = async (query) => {
             params: { username: cleanQuery }
         });
 
-        const result = response.data?.result?.data?.user?.result ||
-            response.data?.data?.user?.result ||
-            response.data?.result;
+        const result = extractXUser(response.data);
 
         if (result) {
             const legacy = result.legacy || {};
@@ -1498,6 +1537,7 @@ module.exports = {
     fetchUserProfile,
     fetchTweetDetail,
     normalizeTweet,
+    extractXUser,
     prepareXRequest,
     isKnownXEndpoint
 };
