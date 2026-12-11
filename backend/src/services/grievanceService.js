@@ -781,21 +781,13 @@ const fetchUserProfile = async (handle) => {
 
         const userResponse = await rapidApiGet('/user', { username: cleanHandle });
 
-        let result = null;
-        if (userResponse.data?.result?.data?.user?.result) {
-            result = userResponse.data.result.data.user.result;
-        } else if (userResponse.data?.data?.user?.result) {
-            result = userResponse.data.data.user.result;
-        } else if (userResponse.data?.result) {
-            result = userResponse.data.result;
-        }
-
+        const result = rapidApiXService.extractXUser(userResponse.data);
         if (!result) return null;
 
         return {
             id: result.rest_id,
-            name: result.legacy?.name,
-            screenName: result.legacy?.screen_name,
+            name: result.name,
+            screenName: result.screen_name,
             isVerified: result.is_blue_verified || result.legacy?.verified || false,
             profileImageUrl: result.avatar?.image_url || result.legacy?.profile_image_url_https
         };
